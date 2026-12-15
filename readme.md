@@ -46,50 +46,91 @@ This project follows a modern **ELT (Extract, Load, Transform)** approach using 
 
 ```mermaid
 flowchart LR
-    subgraph SRC["🗄️ 1. Source Systems (3 SQL Servers)"]
-        S1[("🏢 On-Premises SQL Server\n(eCares Platform)")]
-        S2[("☁️ Cloud SQL Server #1\n(PARCS Platform)")]
-        S3[("☁️ Cloud SQL Server #2\n(ECW Platform)")]
+    subgraph SRC["1. Distributed Healthcare Sources"]
+        direction TB
+        S1["🏥 eCares Platform<br/>On-Premises SQL Server<br/>Inpatient Hospital EHR"]
+        S2["☁️ PARCS Platform<br/>Cloud SQL Server<br/>Outpatient Clinic EMR"]
+        S3["☁️ ECW Platform<br/>Cloud SQL Server<br/>Billing & Insurance Claims"]
     end
 
-    subgraph ADF["⚙️ 2. Data Ingestion (Azure Data Factory)"]
-        SHIR["🔌 Self-Hosted IR\n(On-Premises Bridge)"]
-        AIR["🌐 Azure Integration Runtime\n(Cloud Compute)"]
-        P1["📅 Full Load Pipeline\n(Master & Reference Data)"]
-        P2["⏱️ Incremental Load Pipeline\n(New & Updated Records)"]
+    subgraph ADF["2. Hybrid Ingestion & Orchestration (Azure Data Factory)"]
+        direction TB
+        subgraph RT["Connectivity & Config"]
+            direction LR
+            SHIR["🔌 Self-Hosted IR (SHIR)<br/>On-Premises Bridge"]
+            AIR["🌐 Azure Integration Runtime<br/>Cloud Compute"]
+            META["📋 Metadata Control DB<br/>Table, LoadType, Watermark"]
+            KV["🔑 Azure Key Vault<br/>Connection Strings & Salt"]
+        end
+
+        subgraph FULL["📅 Full Load Pipeline (Daily Refresh)"]
+            direction LR
+            F1["🔍 Lookup<br/>Read Config"] --> F2["🔁 ForEach<br/>Loop Tables"] --> F3["📥 Copy Data<br/>Full Snapshot"]
+        end
+
+        subgraph INC["⏱️ Incremental Load Pipeline (Hourly Sync)"]
+            direction LR
+            I1["🔍 Lookup<br/>Last Watermark"] --> I2["🔁 ForEach<br/>Loop Tables"] --> I3["📥 Copy Data<br/>Delta Capture"] --> I4["💾 Stored Proc<br/>Update Watermark"]
+        end
     end
 
-    subgraph LAKE["⚡ 3. Medallion Lakehouse (ADLS Gen2 + Databricks)"]
-        BRZ[("🟫 Bronze Layer\nADLS Gen2 (Parquet Format)\nRaw Untouched Data")]
-        SLV[("🥈 Silver Layer (Databricks)\n• HL7 FHIR R4 Standardization\n• HIPAA & SHA-256 Masking\n• Data Quality Filtering")]
-        GLD[("🥇 Gold Layer (Databricks)\nBusiness-Ready Tables\n(Star Schema Models)")]
+    subgraph LAKE["3. Medallion Lakehouse (ADLS Gen2 + Azure Databricks)"]
+        direction TB
+        UC["🛡️ Databricks Unity Catalog<br/>Centralized Governance, Access Control, Auditing & Lineage"]
+        subgraph LAYERS["Lakehouse Storage & Processing"]
+            direction LR
+            BRZ["🟫 Bronze Layer (ADLS Gen2)<br/>• Raw Landing Zone<br/>• Compressed Parquet Files<br/>• /source/table/YYYY/MM/DD/"]
+            SLV["🥈 Silver Layer (Delta Lake)<br/>• HL7 FHIR R4 Standardization<br/>• HIPAA & SHA-256 Masking<br/>• Quality Filter & Quarantine"]
+            GLD["🥇 Gold Layer (Delta Lake)<br/>• Analytics Star Schema (SCD2)<br/>• dim_patient, dim_provider, dim_diagnosis<br/>• fact_encounters, fact_claims"]
+        end
     end
 
-    subgraph GOV["🛡️ Governance"]
-        UC["🔐 Unity Catalog\nAccess Control, Masking & Lineage"]
+    subgraph BI["4. Business Intelligence & Analytics"]
+        direction TB
+        PBI["📊 Power BI Executive Dashboards<br/>• 30-Day Hospital Readmission Rate<br/>• Average Length of Stay (ALOS)<br/>• First-Pass Claim Denial Rate<br/>• Revenue & Net Collection Trends"]
     end
 
-    subgraph BI["📊 4. Reporting"]
-        PBI["📈 Power BI Dashboards\nUnified Patient & Clinical Insights"]
-    end
+    S1 -.-> SHIR
+    S2 & S3 -.-> AIR
+    SHIR & AIR --> FULL
+    SHIR & AIR --> INC
+    META & KV -.-> FULL
+    META & KV -.-> INC
+    F3 -->|"Extract & Load (Parquet)"| BRZ
+    I4 -->|"Extract & Load (Parquet)"| BRZ
+    BRZ -->|"PySpark Standardize"| SLV
+    SLV -->|"Star Schema Merge"| GLD
+    UC -.-> SLV
+    UC -.-> GLD
+    GLD -->|"Databricks SQL / DirectQuery"| PBI
 
-    S1 --> SHIR
-    S2 & S3 --> AIR
-    SHIR & AIR --> P1 & P2
-    P1 & P2 -->|"Load Raw Parquet"| BRZ
-    BRZ --> SLV
-    SLV --> GLD
-    UC -.->|"Governs & Secures"| SLV & GLD
-    GLD --> PBI
+    classDef srcNode fill:#ffffff,stroke:#64748b,stroke-width:1.5px,color:#0f172a
+    classDef cfgNode fill:#ffffff,stroke:#2563eb,stroke-width:1.5px,color:#0f172a
+    classDef actNode fill:#dbeafe,stroke:#1d4ed8,stroke-width:1.5px,color:#1e3a8a
+    classDef ucNode fill:#dcfce7,stroke:#15803d,stroke-width:1.5px,color:#14532d
+    classDef brzNode fill:#fef3c7,stroke:#b45309,stroke-width:1.5px,color:#78350f
+    classDef slvNode fill:#f1f5f9,stroke:#475569,stroke-width:1.5px,color:#0f172a
+    classDef gldNode fill:#fef9c3,stroke:#ca8a04,stroke-width:1.5px,color:#713f12
+    classDef biNode fill:#ffffff,stroke:#7c3aed,stroke-width:1.5px,color:#0f172a
+
+    class S1,S2,S3 srcNode
+    class SHIR,AIR,META,KV cfgNode
+    class F1,F2,F3,I1,I2,I3,I4 actNode
+    class UC ucNode
+    class BRZ brzNode
+    class SLV slvNode
+    class GLD gldNode
+    class PBI biNode
 
     style SRC fill:#f8fafc,stroke:#475569,stroke-width:2px,color:#0f172a
     style ADF fill:#eff6ff,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
+    style RT fill:#e0f2fe,stroke:#0284c7,stroke-width:1px,color:#0c4a6e
+    style FULL fill:#ffffff,stroke:#3b82f6,stroke-width:1.5px,color:#1e3a8a
+    style INC fill:#ffffff,stroke:#3b82f6,stroke-width:1.5px,color:#1e3a8a
     style LAKE fill:#ecfdf5,stroke:#059669,stroke-width:2px,color:#064e3b
-    style GOV fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#78350f
+    style LAYERS fill:#f0fdf4,stroke:#10b981,stroke-width:1px,color:#064e3b
     style BI fill:#faf5ff,stroke:#7c3aed,stroke-width:2px,color:#4c1d95
 ```
-
----
 
 ## ⚙️ 4. How the Pipeline Works (Step-by-Step)
 
